@@ -13,6 +13,7 @@
 <tr><th>What</th><th>Measured result</th></tr>
 <tr><td>One ResNet-18 convolution on CPU: naive loops → autotuned schedule</td><td><b>95 ms → 0.82 ms (about 115x)</b></td></tr>
 <tr><td>Same convolution, only reordering loops</td><td><b>95 ms → 3.1 ms (31x)</b></td></tr>
+<tr><td>Full ResNet-18 on CPU: untuned TVM → tuned TVM (PyTorch: about 45 ms)</td><td><b>3.8 s → about 90 ms (over 40x)</b></td></tr>
 <tr><td>Full ResNet-18 on GPU: TVM vs PyTorch</td><td><b>On par, about 4–5 ms each</b></td></tr>
 <tr><td>GPU output vs the PyTorch CPU reference (largest difference)</td><td>TVM 4.3e-06, PyTorch GPU 3.1e-03</td></tr>
 <tr><td>Deployment</td><td>A 0.6 MB kernel library plus weights; inference does not require PyTorch</td></tr>
@@ -28,6 +29,7 @@
 <li>Applied compiler passes: BatchNorm decomposition, constant folding and operator fusion.</li>
 <li>Wrote loop schedules by hand (reorder, split, vectorize, parallel) and verified every version against NumPy.</li>
 <li>Built a random-search autotuner when TVM's built-in one crashed on this platform.</li>
+<li>Tuned all 20 kernels of the full network on CPU, each with its own vector width and threading.</li>
 <li>Compiled the full network for an NVIDIA GPU, saved it, reloaded it and classified images.</li>
 <li>Debugged version and platform problems between the official tutorial and the installed release.</li>
 </ul>
@@ -102,6 +104,17 @@ flowchart TD
  0.5%  Great Pyrenees
 ```
 
+<h3>7. Tune the whole network on CPU &nbsp;<code>07_tune_resnet.py</code></h3>
+<p>One generic schedule is applied to every loop nest: move the reductions inward, vectorize the output channel and parallelize the rows. Each of the 20 kernels then tries 9 choices (unchanged, or 4 vector widths with and without threads) and keeps its fastest. Tuning takes about 90 seconds.</p>
+<table>
+<tr><th>Full ResNet-18, one image</th><th>Median latency (two runs)</th></tr>
+<tr><td>PyTorch</td><td>44–47 ms</td></tr>
+<tr><td>TVM, not scheduled</td><td>3.8–3.9 s</td></tr>
+<tr><td>TVM, tuned</td><td><b>87–94 ms</b></td></tr>
+</table>
+<p>PyTorch is still about twice as fast. The tuned kernels add up to about 55 ms when timed one by one, so a good part of the remaining time is spent when they run together. I have not yet found where.</p>
+<p>Lesson learned: my first version improved almost nothing, because it mistook reduction loops for ordinary ones and tried to vectorize them. Reading the generated loops showed the bug.</p>
+
 <h2>Run it</h2>
 
 <p>Tested with Python 3.12, <code>apache-tvm 0.27.0.post1</code>, CUDA 12.6, and on Windows, LLVM <code>clang</code> with a MinGW-w64 linker for saving the model.</p>
@@ -110,11 +123,12 @@ flowchart TD
 pip install apache-tvm==0.27.0.post1 "cuda-bindings>=12.6,<13" numpy pillow psutil
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
 
-python 01_import.py          # lessons 1 to 5 run on the CPU
+python 01_import.py          # lessons 1 to 5 and 7 run on the CPU
 python 02_layout.py
 python 03_optimize.py
 python 04_schedule.py
 python 05_autotune.py
+python 07_tune_resnet.py    # tunes the full network, a few minutes
 
 python e2e_opt_model_gpu.py  # GPU: build, save, benchmark
 python 06_inference.py       # GPU: load and classify (or pass your own image)
@@ -122,7 +136,7 @@ python 06_inference.py       # GPU: load and classify (or pass your own image)
 
 <h2>Limits and next steps</h2>
 <ul>
-<li>The full network on <b>CPU</b> is still far slower than PyTorch (seconds or hundreds of milliseconds against about 39 ms), because only a single convolution was tuned. Applying tuned schedules to the whole model is the next step.</li>
+<li>The tuned network on <b>CPU</b> is still about 2x slower than PyTorch. Tiling and packed weight layouts are the next things to try.</li>
 <li>On GPU, the schedules are rule-based, not autotuned.</li>
 <li>Benchmarks are for one model, one input size and one laptop.</li>
 </ul>
